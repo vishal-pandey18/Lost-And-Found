@@ -206,6 +206,9 @@ export default function ItemFormPage() {
             type="date"
             className="form-input"
             value={form.eventDate}
+            max={new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
+              .toISOString()
+              .split("T")[0]}
             onChange={handleChange("eventDate")}
           />
         </div>
