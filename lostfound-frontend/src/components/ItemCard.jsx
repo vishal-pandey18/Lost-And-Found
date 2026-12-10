@@ -17,6 +17,11 @@ export default function ItemCard({ item }) {
         <div className="item-card-badges">
           <Badge value={item.itemType} />
           <Badge value={item.status} />
+          {item.similarity != null && (
+            <span className="badge badge-similarity">
+              {Math.round(item.similarity * 100)}% match
+            </span>
+          )}
         </div>
         <h3 className="item-card-title">{item.title}</h3>
         <p className="item-card-meta">

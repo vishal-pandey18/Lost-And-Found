@@ -1,5 +1,6 @@
 package com.lostfound.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.lostfound.entity.Item;
 import com.lostfound.entity.enums.ItemStatus;
 import com.lostfound.entity.enums.ItemType;
@@ -26,9 +27,14 @@ public record ItemResponse(
         String reportedByName,
         List<ImageResponse> images,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt
+        LocalDateTime updatedAt,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Double similarity
 ) {
     public static ItemResponse from(Item item) {
+        return from(item, null);
+    }
+
+    public static ItemResponse from(Item item, Double similarity) {
         return ItemResponse.builder()
                 .id(item.getId())
                 .title(item.getTitle())
@@ -45,6 +51,7 @@ public record ItemResponse(
                 .images(item.getImages().stream().map(ImageResponse::from).toList())
                 .createdAt(item.getCreatedAt())
                 .updatedAt(item.getUpdatedAt())
+                .similarity(similarity)
                 .build();
     }
 }

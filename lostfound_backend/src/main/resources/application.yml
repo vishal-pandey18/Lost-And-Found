@@ -35,14 +35,34 @@ app:
     secret: ${JWT_SECRET:change-this-to-a-long-random-secret-in-production-min-256-bits}
     access-token-expiration-ms: ${JWT_ACCESS_EXP:900000}
     refresh-token-expiration-ms: ${JWT_REFRESH_EXP:604800000}
+
   upload:
     dir: ${UPLOAD_DIR:./uploads}
     base-url: ${UPLOAD_BASE_URL:http://localhost:8080/uploads}
+    
   rate-limit:
     enabled: ${RATE_LIMIT_ENABLED:true}
     max-requests-per-minute: ${RATE_LIMIT_MAX:15}
   cors:
     allowed-origins: ${CORS_ORIGINS:http://localhost:5173}
+  embedding:
+    provider: ${EMBEDDING_PROVIDER:auto}
+    dimensions: ${EMBEDDING_DIMENSIONS:768}
+    similarity-threshold: ${SEMANTIC_SEARCH_THRESHOLD:0.45}
+    match-threshold: ${SEMANTIC_MATCH_THRESHOLD:0.60}
+    backfill-on-startup: ${EMBEDDING_BACKFILL_ON_STARTUP:true}
+    backfill:
+      batch-size: ${EMBEDDING_BACKFILL_BATCH_SIZE:20}
+      max-per-run: ${EMBEDDING_BACKFILL_MAX_PER_RUN:200}
+      delay-ms: ${EMBEDDING_BACKFILL_DELAY_MS:250}
+    gemini:
+      api-key: ${GEMINI_API_KEY:}
+      model: ${GEMINI_EMBEDDING_MODEL:gemini-embedding-001}
+      base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
+    openai:
+      api-key: ${OPENAI_API_KEY:}
+      model: ${OPENAI_EMBEDDING_MODEL:text-embedding-3-small}
+      base-url: ${OPENAI_BASE_URL:https://api.openai.com}
 
 springdoc:
   swagger-ui:
@@ -53,10 +73,3 @@ springdoc:
 logging:
   level:
     com.lostfound: DEBUG
-
-
-  #  $env:DB_URL="jdbc:postgresql://localhost:5432/lostfound"
-  #  $env:DB_USERNAME="postgres"
-  #  $env:DB_PASSWORD="<>"
-  #  $env:JWT_SECRET="xK9mP2vL8nR5wT1yU6zA3bC7dE0fG4hI9jK6lM2nO8pQ5rS1tU"
-  #  $env:PORT="8081"

@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     container_name: lostfound-db
     environment:
       POSTGRES_DB: lostfound
@@ -29,6 +29,9 @@ services:
       JWT_SECRET: local-dev-only-secret-change-me-at-least-32-chars
       UPLOAD_DIR: /app/uploads
       UPLOAD_BASE_URL: http://localhost:8080/uploads
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-auto}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     ports:
       - "8080:8080"
     volumes:

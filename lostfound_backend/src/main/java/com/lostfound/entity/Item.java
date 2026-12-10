@@ -70,6 +70,9 @@ public class Item {
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
 
+    @Transient
+    private String pendingEmbeddingLiteral;
+
     public void addImage(ItemImage image) {
         images.add(image);
         image.setItem(this);

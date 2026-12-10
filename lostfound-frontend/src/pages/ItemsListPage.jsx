@@ -16,6 +16,7 @@ export default function ItemsListPage() {
   const [page, setPageState] = useState(null);
   const [pageNumber, setPageNumber] = useState(0);
   const [searchText, setSearchText] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
@@ -29,14 +30,27 @@ export default function ItemsListPage() {
       });
   }, []);
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const trimmed = searchText.trim();
+      setDebouncedQuery((prev) => {
+        if (prev !== trimmed) {
+          setPageNumber(0);
+        }
+        return trimmed;
+      });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchText]);
+
   const loadItems = useCallback(() => {
     setIsLoading(true);
     setLoadError(null);
-    searchItems({ ...filters, page: pageNumber, size: 12 })
+    searchItems({ ...filters, query: debouncedQuery, page: pageNumber, size: 12 })
       .then(({ data }) => setPageState(data))
       .catch((err) => setLoadError(getErrorMessage(err)))
       .finally(() => setIsLoading(false));
-  }, [filters, pageNumber]);
+  }, [filters, debouncedQuery, pageNumber]);
 
   useEffect(() => {
     loadItems();
@@ -47,21 +61,33 @@ export default function ItemsListPage() {
     setPageNumber(0);
   }
 
-  // The backend doesn't expose full-text search - this filters the current
-  // page's already-loaded results client-side, rather than faking a
-  // server-side search that doesn't exist.
-  const visibleItems = (page?.content || []).filter((item) => {
-    if (!searchText.trim()) return true;
-    const haystack = `${item.title} ${item.description || ""}`.toLowerCase();
-    return haystack.includes(searchText.toLowerCase());
-  });
+  function handleSearchSubmit(e) {
+    e.preventDefault();
+    const trimmed = searchText.trim();
+    if (trimmed !== debouncedQuery) {
+      setPageNumber(0);
+      setDebouncedQuery(trimmed);
+    }
+  }
+
+  function handleClearSearch() {
+    setSearchText("");
+    if (debouncedQuery !== "") {
+      setPageNumber(0);
+      setDebouncedQuery("");
+    }
+  }
+
+  const visibleItems = page?.content || [];
 
   return (
     <div className="page">
       <div className="page-header-row">
         <div>
           <h1 className="page-title">Browse Items</h1>
-          <p className="page-subtitle">Lost and found reports from the community.</p>
+          <p className="page-subtitle">
+            Describe what you lost or found in plain language — search matches by meaning.
+          </p>
         </div>
         <Link to="/items/new">
           <Button variant="primary">Report an item</Button>
@@ -69,13 +95,26 @@ export default function ItemsListPage() {
       </div>
 
       <div className="list-controls">
-        <input
-          type="text"
-          className="form-input search-input"
-          placeholder="Search this page's results..."
-          value={searchText}
-          onChange={(e) => setSearchText(e.target.value)}
-        />
+        <form className="search-input-wrap" onSubmit={handleSearchSubmit}>
+          <input
+            type="text"
+            className="form-input search-input"
+            placeholder="Semantic search (e.g. 'dark leather billfold near library')..."
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            aria-label="Semantic search items"
+          />
+          {searchText && (
+            <button
+              type="button"
+              className="search-clear-btn"
+              onClick={handleClearSearch}
+              aria-label="Clear search"
+            >
+              ×
+            </button>
+          )}
+        </form>
         <ItemFilterBar filters={filters} categories={categories} onChange={handleFilterChange} />
       </div>
 
@@ -98,7 +137,11 @@ export default function ItemsListPage() {
       {!isLoading && !loadError && visibleItems.length === 0 && (
         <div className="empty-state">
           <p className="empty-state-title">No items found</p>
-          <p className="empty-state-text">Try adjusting your filters or search.</p>
+          <p className="empty-state-text">
+            {debouncedQuery
+              ? "No semantically similar items matched your description. Try broader terms or clear filters."
+              : "Try adjusting your filters or search."}
+          </p>
         </div>
       )}
 

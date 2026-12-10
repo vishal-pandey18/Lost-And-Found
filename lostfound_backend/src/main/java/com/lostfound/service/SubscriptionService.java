@@ -21,6 +21,7 @@ public class SubscriptionService {
 
     private final UserSubscriptionRepository subscriptionRepository;
     private final CategoryRepository categoryRepository;
+    private final EmbeddingService embeddingService;
 
     @Transactional
     public SubscriptionResponse create(SubscriptionCreateRequest request, User currentUser) {
@@ -37,13 +38,20 @@ public class SubscriptionService {
                     .orElseThrow(() -> new ResourceNotFoundException("Category not found: " + request.categoryId()));
         }
 
+        String trimmedKeyword = hasKeyword ? request.keyword().trim() : null;
         UserSubscription subscription = UserSubscription.builder()
                 .user(currentUser)
                 .category(category)
-                .keyword(hasKeyword ? request.keyword().trim() : null)
+                .keyword(trimmedKeyword)
                 .build();
 
-        return SubscriptionResponse.from(subscriptionRepository.save(subscription));
+        UserSubscription saved = subscriptionRepository.save(subscription);
+        if (trimmedKeyword != null) {
+            embeddingService.embedDocumentAsPgVector(trimmedKeyword)
+                    .ifPresent(vectorLiteral -> subscriptionRepository.updateEmbedding(saved.getId(), vectorLiteral));
+        }
+
+        return SubscriptionResponse.from(saved);
     }
 
     @Transactional(readOnly = true)

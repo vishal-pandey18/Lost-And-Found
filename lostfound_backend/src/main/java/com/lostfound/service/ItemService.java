@@ -1,5 +1,6 @@
 package com.lostfound.service;
 
+import com.lostfound.config.EmbeddingProperties;
 import com.lostfound.dto.request.ItemCreateRequest;
 import com.lostfound.dto.request.ItemUpdateRequest;
 import com.lostfound.dto.response.ItemResponse;
@@ -17,12 +18,20 @@ import com.lostfound.repository.ItemRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -33,6 +42,8 @@ public class ItemService {
     private final CategoryRepository categoryRepository;
     private final FileStorageService fileStorageService;
     private final NotificationService notificationService;
+    private final EmbeddingService embeddingService;
+    private final EmbeddingProperties embeddingProperties;
 
     @Transactional
     public ItemResponse createItem(ItemCreateRequest request, User currentUser) {
@@ -55,8 +66,11 @@ public class ItemService {
         Item saved = itemRepository.save(item);
         log.info("User {} reported {} item {}", currentUser.getId(), saved.getItemType(), saved.getId());
 
-        // Phase 5: a new FOUND report may match existing open LOST reports.
-        // Notifications go only to plausibly-interested users, never all users.
+        embeddingService.embedItemAsPgVector(saved).ifPresent(vectorLiteral -> {
+            itemRepository.updateEmbedding(saved.getId(), vectorLiteral);
+            saved.setPendingEmbeddingLiteral(vectorLiteral);
+        });
+
         if (saved.getItemType() == ItemType.FOUND) {
             notificationService.notifyMatchesForFoundItem(saved);
         }
@@ -66,8 +80,66 @@ public class ItemService {
 
     @Transactional(readOnly = true)
     public Page<ItemResponse> searchItems(ItemType itemType, ItemStatus status, Integer categoryId, Pageable pageable) {
-        return itemRepository.search(itemType, status, categoryId, pageable)
-                .map(ItemResponse::from);
+        return searchItems(itemType, status, categoryId, null, pageable);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<ItemResponse> searchItems(
+            ItemType itemType,
+            ItemStatus status,
+            Integer categoryId,
+            String query,
+            Pageable pageable
+    ) {
+        if (query == null || query.isBlank()) {
+            return itemRepository.search(itemType, status, categoryId, pageable)
+                    .map(ItemResponse::from);
+        }
+
+        String trimmed = query.trim();
+        Optional<String> queryEmbedding = embeddingService.embedQueryAsPgVector(trimmed);
+        if (queryEmbedding.isEmpty()) {
+            log.warn("Semantic embedding unavailable for query '{}'; falling back to keyword search", trimmed);
+            return itemRepository.searchByKeyword(itemType, status, categoryId, trimmed, pageable)
+                    .map(ItemResponse::from);
+        }
+
+        Pageable unsortedPage = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
+        Page<ItemRepository.SemanticItemHit> hits = itemRepository.semanticSearch(
+                itemType != null ? itemType.name() : null,
+                status != null ? status.name() : null,
+                categoryId,
+                queryEmbedding.get(),
+                embeddingProperties.getSimilarityThreshold(),
+                unsortedPage
+        );
+
+        if (hits.isEmpty()) {
+            return Page.empty(pageable);
+        }
+
+        List<UUID> orderedIds = hits.getContent().stream()
+                .map(ItemRepository.SemanticItemHit::getId)
+                .toList();
+
+        Map<UUID, Item> itemsById = itemRepository.findAllWithDetailsByIdIn(orderedIds).stream()
+                .collect(Collectors.toMap(Item::getId, Function.identity()));
+
+        List<ItemResponse> responses = hits.getContent().stream()
+                .map(hit -> {
+                    Item item = itemsById.get(hit.getId());
+                    if (item == null) {
+                        return null;
+                    }
+                    Double similarity = hit.getSimilarity() != null
+                            ? Math.round(hit.getSimilarity() * 1000.0) / 1000.0
+                            : null;
+                    return ItemResponse.from(item, similarity);
+                })
+                .filter(Objects::nonNull)
+                .toList();
+
+        return new PageImpl<>(responses, pageable, hits.getTotalElements());
     }
 
     @Transactional(readOnly = true)
@@ -80,10 +152,21 @@ public class ItemService {
         Item item = findActiveItemOrThrow(id);
         assertOwnerOrAdmin(item, currentUser);
 
-        if (request.title() != null) item.setTitle(request.title());
-        if (request.description() != null) item.setDescription(request.description());
+        boolean semanticContentChanged = false;
+
+        if (request.title() != null) {
+            item.setTitle(request.title());
+            semanticContentChanged = true;
+        }
+        if (request.description() != null) {
+            item.setDescription(request.description());
+            semanticContentChanged = true;
+        }
         if (request.status() != null) item.setStatus(request.status());
-        if (request.location() != null) item.setLocation(request.location());
+        if (request.location() != null) {
+            item.setLocation(request.location());
+            semanticContentChanged = true;
+        }
         if (request.latitude() != null) item.setLatitude(request.latitude());
         if (request.longitude() != null) item.setLongitude(request.longitude());
         if (request.eventDate() != null) item.setEventDate(request.eventDate());
@@ -92,9 +175,15 @@ public class ItemService {
             Category category = categoryRepository.findById(request.categoryId())
                     .orElseThrow(() -> new ResourceNotFoundException("Category not found: " + request.categoryId()));
             item.setCategory(category);
+            semanticContentChanged = true;
         }
 
-        // Managed entity: Hibernate flushes these changes on commit.
+        if (semanticContentChanged) {
+            embeddingService.embedItemAsPgVector(item).ifPresent(vectorLiteral ->
+                    itemRepository.updateEmbedding(item.getId(), vectorLiteral)
+            );
+        }
+
         return ItemResponse.from(item);
     }
 
@@ -102,7 +191,7 @@ public class ItemService {
     public void deleteItem(UUID id, User currentUser) {
         Item item = findActiveItemOrThrow(id);
         assertOwnerOrAdmin(item, currentUser);
-        item.setDeleted(true); // soft delete keeps history/audit intact
+        item.setDeleted(true);
         log.info("Item {} soft-deleted by user {}", id, currentUser.getId());
     }
 

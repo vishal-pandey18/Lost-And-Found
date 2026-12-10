@@ -82,7 +82,7 @@ export default function SubscriptionsPage() {
     <div className="page">
       <h1 className="page-title">Alert Subscriptions</h1>
       <p className="page-subtitle">
-        Get notified when a found item matches a category or keyword you're watching for.
+        Get notified when a found item semantically matches a category or description you're watching for.
       </p>
 
       <form className="card form-card subscription-form" onSubmit={handleSubmit} noValidate>
@@ -103,11 +103,11 @@ export default function SubscriptionsPage() {
             </select>
           </div>
           <div className="form-field">
-            <label className="form-label">Keyword</label>
+            <label className="form-label">Description or keyword</label>
             <input
               type="text"
               className="form-input"
-              placeholder="e.g. umbrella"
+              placeholder="e.g. black leather wallet, folding umbrella"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
             />

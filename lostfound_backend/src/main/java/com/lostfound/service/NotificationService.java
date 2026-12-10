@@ -1,5 +1,6 @@
 package com.lostfound.service;
 
+import com.lostfound.config.EmbeddingProperties;
 import com.lostfound.dto.response.NotificationResponse;
 import com.lostfound.entity.Claim;
 import com.lostfound.entity.Item;
@@ -36,10 +37,12 @@ public class NotificationService {
     private final NotificationRepository notificationRepository;
     private final UserSubscriptionRepository subscriptionRepository;
     private final ItemRepository itemRepository;
+    private final EmbeddingService embeddingService;
+    private final EmbeddingProperties embeddingProperties;
 
-    // Words shorter than this are too generic to match usefully ("a", "the", "bag" is fine but "of" isn't)
     private static final int MIN_KEYWORD_LENGTH = 4;
     private static final int MAX_KEYWORDS = 6;
+    private static final int MAX_SEMANTIC_MATCHES = 25;
 
     // ---------------------------------------------------------------
     // Matching: called when a FOUND item is reported
@@ -47,29 +50,24 @@ public class NotificationService {
 
     /**
      * Notifies only people who plausibly care about this found item:
-     *   1. users whose still-open LOST report matches it (same category + shared keyword)
-     *   2. users who subscribed to that category and/or keyword
-     *
-     * Deliberately NOT a broadcast to all users - that doesn't scale and reads as spam.
+     *   1. users whose still-open LOST report semantically matches it (same category + pgvector cosine similarity)
+     *   2. users who subscribed to that category and/or semantically matching alert text
+     * Falls back to keyword matching when embeddings are unavailable.
      */
     @Transactional
     public int notifyMatchesForFoundItem(Item foundItem) {
         Set<UUID> notifiedUserIds = new HashSet<>();
         List<Notification> toSave = new ArrayList<>();
 
-        List<String> keywords = extractKeywords(foundItem);
         Integer categoryId = foundItem.getCategory().getId();
         UUID reporterId = foundItem.getReportedBy().getId();
 
-        // 1. Matching open LOST reports
-        Map<UUID, Item> matchedLostItems = new HashMap<>();
-        for (String keyword : keywords) {
-            for (Item lostItem : itemRepository.findMatchingLostItems(categoryId, keyword)) {
-                matchedLostItems.putIfAbsent(lostItem.getId(), lostItem);
-            }
-        }
+        String foundEmbedding = resolveFoundItemEmbedding(foundItem);
+        List<String> keywords = foundEmbedding == null ? extractKeywords(foundItem) : List.of();
 
-        for (Item lostItem : matchedLostItems.values()) {
+        // 1. Matching open LOST reports
+        List<Item> matchedLostItems = findMatchingLostReports(foundItem, categoryId, foundEmbedding, keywords);
+        for (Item lostItem : matchedLostItems) {
             UUID ownerId = lostItem.getReportedBy().getId();
             if (ownerId.equals(reporterId) || notifiedUserIds.contains(ownerId)) {
                 continue; // don't notify the finder about their own report, or twice
@@ -86,13 +84,11 @@ public class NotificationService {
                     .build());
         }
 
-        // 2. Subscribers to this category / keyword
-        for (UserSubscription sub : subscriptionRepository.findPotentialMatches(categoryId)) {
+        // 2. Subscribers to this category / alert
+        List<UserSubscription> matchingSubscriptions = findMatchingSubscriptions(foundItem, categoryId, foundEmbedding, keywords);
+        for (UserSubscription sub : matchingSubscriptions) {
             UUID subscriberId = sub.getUser().getId();
             if (subscriberId.equals(reporterId) || notifiedUserIds.contains(subscriberId)) {
-                continue;
-            }
-            if (!subscriptionMatches(sub, foundItem, keywords)) {
                 continue;
             }
             notifiedUserIds.add(subscriberId);
@@ -108,11 +104,69 @@ public class NotificationService {
         if (!toSave.isEmpty()) {
             notificationRepository.saveAll(toSave);
         }
-        log.info("Found item {} matched {} user(s) for notification", foundItem.getId(), toSave.size());
+        log.info("Found item {} matched {} user(s) for notification (semantic={})",
+                foundItem.getId(), toSave.size(), foundEmbedding != null);
         return toSave.size();
     }
 
-    private boolean subscriptionMatches(UserSubscription sub, Item foundItem, List<String> itemKeywords) {
+    private String resolveFoundItemEmbedding(Item foundItem) {
+        if (foundItem.getPendingEmbeddingLiteral() != null) {
+            return foundItem.getPendingEmbeddingLiteral();
+        }
+        if (embeddingService != null && embeddingService.isEnabled()) {
+            return embeddingService.embedItemAsPgVector(foundItem).orElse(null);
+        }
+        return null;
+    }
+
+    private List<Item> findMatchingLostReports(
+            Item foundItem,
+            Integer categoryId,
+            String foundEmbedding,
+            List<String> fallbackKeywords
+    ) {
+        if (foundEmbedding != null) {
+            return itemRepository.findSemanticMatchingLostItems(
+                    categoryId,
+                    foundEmbedding,
+                    embeddingProperties.getMatchThreshold(),
+                    MAX_SEMANTIC_MATCHES
+            );
+        }
+
+        Map<UUID, Item> matched = new HashMap<>();
+        for (String keyword : fallbackKeywords) {
+            for (Item lostItem : itemRepository.findMatchingLostItems(categoryId, keyword)) {
+                matched.putIfAbsent(lostItem.getId(), lostItem);
+            }
+        }
+        return new ArrayList<>(matched.values());
+    }
+
+    private List<UserSubscription> findMatchingSubscriptions(
+            Item foundItem,
+            Integer categoryId,
+            String foundEmbedding,
+            List<String> fallbackKeywords
+    ) {
+        if (foundEmbedding != null) {
+            return subscriptionRepository.findSemanticMatchingSubscriptions(
+                    categoryId,
+                    foundEmbedding,
+                    embeddingProperties.getMatchThreshold()
+            );
+        }
+
+        List<UserSubscription> matched = new ArrayList<>();
+        for (UserSubscription sub : subscriptionRepository.findPotentialMatches(categoryId)) {
+            if (subscriptionMatchesKeyword(sub, foundItem, fallbackKeywords)) {
+                matched.add(sub);
+            }
+        }
+        return matched;
+    }
+
+    private boolean subscriptionMatchesKeyword(UserSubscription sub, Item foundItem, List<String> itemKeywords) {
         boolean categoryOk = sub.getCategory() == null
                 || sub.getCategory().getId().equals(foundItem.getCategory().getId());
         if (!categoryOk) {
@@ -127,11 +181,6 @@ public class NotificationService {
         return haystack.contains(needle) || itemKeywords.contains(needle);
     }
 
-    /**
-     * Splits the found item's title/description into candidate keywords.
-     * Simple word-based matching; upgrading this to embeddings + pgvector
-     * is the natural next step for much better matching.
-     */
     private List<String> extractKeywords(Item item) {
         String text = item.getTitle() + " " + (item.getDescription() == null ? "" : item.getDescription());
         return Arrays.stream(text.toLowerCase().split("[^a-z0-9]+"))

@@ -1,5 +1,6 @@
 package com.lostfound.service;
 
+import com.lostfound.config.EmbeddingProperties;
 import com.lostfound.entity.Category;
 import com.lostfound.entity.Item;
 import com.lostfound.entity.Notification;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -26,8 +28,10 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -39,6 +43,8 @@ class NotificationServiceTest {
     @Mock private NotificationRepository notificationRepository;
     @Mock private UserSubscriptionRepository subscriptionRepository;
     @Mock private ItemRepository itemRepository;
+    @Mock private EmbeddingService embeddingService;
+    @Spy private EmbeddingProperties embeddingProperties = new EmbeddingProperties();
 
     @InjectMocks private NotificationService notificationService;
 
@@ -62,6 +68,36 @@ class NotificationServiceTest {
                 .status(ItemStatus.OPEN)
                 .reportedBy(finder)
                 .build();
+
+        when(embeddingService.isEnabled()).thenReturn(false);
+    }
+
+    @Test
+    void notifiesOwnersUsingSemanticMatchingWhenEmbeddingIsPresent() {
+        User semanticWatcher = User.builder().id(UUID.randomUUID()).name("Watcher").role(Role.USER).build();
+        foundItem.setPendingEmbeddingLiteral("[0.1,0.9]");
+
+        Item semanticallyMatchedLost = Item.builder()
+                .id(UUID.randomUUID())
+                .title("Lost wireless earbuds")
+                .category(electronics)
+                .itemType(ItemType.LOST)
+                .status(ItemStatus.OPEN)
+                .reportedBy(loser)
+                .build();
+        UserSubscription semanticSub = UserSubscription.builder()
+                .id(7L).user(semanticWatcher).category(electronics).keyword("bluetooth headphones").build();
+
+        when(itemRepository.findSemanticMatchingLostItems(eq(1), eq("[0.1,0.9]"), anyDouble(), anyInt()))
+                .thenReturn(List.of(semanticallyMatchedLost));
+        when(subscriptionRepository.findSemanticMatchingSubscriptions(eq(1), eq("[0.1,0.9]"), anyDouble()))
+                .thenReturn(List.of(semanticSub));
+
+        int count = notificationService.notifyMatchesForFoundItem(foundItem);
+
+        assertThat(count).isEqualTo(2);
+        verify(itemRepository, never()).findMatchingLostItems(anyInt(), anyString());
+        verify(subscriptionRepository, never()).findPotentialMatches(anyInt());
     }
 
     @Test

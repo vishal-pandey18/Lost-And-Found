@@ -1,8 +1,15 @@
 import api from "./api";
 
-export function searchItems({ itemType, status, categoryId, page = 0, size = 12 } = {}) {
+export function searchItems({ itemType, status, categoryId, query, page = 0, size = 12 } = {}) {
   return api.get("/api/v1/items", {
-    params: { itemType, status, categoryId, page, size },
+    params: {
+      itemType,
+      status,
+      categoryId,
+      query: query?.trim() || undefined,
+      page,
+      size,
+    },
   });
 }
 
